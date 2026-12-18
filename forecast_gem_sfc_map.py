@@ -64,7 +64,7 @@ print(f'Coverage: {COVERAGE} | Interp: {INTERP_METHOD} | Grid: {GRID_N} | Export
 #cell 1.2
 import urllib.request, xml.etree.ElementTree as ET, json
 
-_KML_URL = 'https://orangecore.net/met/wxchart/Alberta_Fire_Weather_Forecast_Zones.kml'
+_KML_URL = 'https://raw.githubusercontent.com/ngsmetadvisor/chnwxproduct/main/Alberta_Fire_Weather_Forecast_Zones.kml'
 
 def _kml_to_geojson(kml_bytes):
     root = ET.fromstring(kml_bytes)
@@ -108,8 +108,19 @@ def _kml_to_geojson(kml_bytes):
 
 # ── Fetch ──────────────────────────────────────────────────────────────────
 try:
-    with urllib.request.urlopen(_KML_URL, timeout=15) as _r:
-        _kml_bytes = _r.read()
+    _local_kml = 'Alberta_Fire_Weather_Forecast_Zones.kml'   # optional copy committed next to this script
+    try:
+        _req = urllib.request.Request(_KML_URL, headers={
+            'User-Agent': 'Mozilla/5.0 (compatible; GEM-map-build)',
+            'Accept': '*/*'})
+        with urllib.request.urlopen(_req, timeout=30) as _r:
+            _kml_bytes = _r.read()
+    except Exception as _net_err:
+        if not os.path.exists(_local_kml):
+            raise
+        print(f'  Download failed ({_net_err}) — using local {_local_kml}')
+        with open(_local_kml, 'rb') as _lf:
+            _kml_bytes = _lf.read()
     _fire_zones_geojson_str = json.dumps(_kml_to_geojson(_kml_bytes))
     _zone_count = len(json.loads(_fire_zones_geojson_str)['features'])
     print(f'Alberta Fire Zone KML fetched → {_zone_count} zones loaded')
