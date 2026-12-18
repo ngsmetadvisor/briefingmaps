@@ -8260,12 +8260,54 @@ _gem_mslp_legend_html = (
 m.get_root().html.add_child(Element(_gem_mslp_legend_html))
 
 _time_steps_str = _json.dumps(_sfc_time_steps)
-_frame_data_str = _json.dumps(_frame_data)
+# ── Per-step JSON files (fetched on demand by the page) ──────────────────────
+_FRAMES_DIR = 'outputs/gem_frames'
+os.makedirs(_FRAMES_DIR, exist_ok=True)
+for _old in os.listdir(_FRAMES_DIR):          # drop stale steps from earlier runs
+    if _old.endswith('.json'):
+        os.remove(os.path.join(_FRAMES_DIR, _old))
+for _k, _fd in _frame_data.items():
+    with open(os.path.join(_FRAMES_DIR, f'{_k}.json'), 'w') as _fh:
+        _json.dump(_fd, _fh, separators=(',', ':'))
+_sizes = [os.path.getsize(os.path.join(_FRAMES_DIR, f)) for f in os.listdir(_FRAMES_DIR)]
+print(f'✓ Wrote {len(_sizes)} frame files → {_FRAMES_DIR}  '
+      f'(largest {max(_sizes)/1e6:.1f} MB, total {sum(_sizes)/1e6:.1f} MB)' if _sizes else '⚠ no frames written')
 
 _js = f'''
 <script>
 var _GEM_STEPS  = {_time_steps_str};
-var _GEM_FRAMES = {_frame_data_str};
+var _GEM_FRAMES = {{}};
+var _GEM_BUILD  = "{int(time.time())}";
+var _GEM_PENDING = {{}};
+
+function _gemLoadFrame(key, cb){{
+  if(!key){{ if(cb) cb(false); return; }}
+  if(_GEM_FRAMES[key]){{ if(cb) cb(true); return; }}
+  if(_GEM_PENDING[key]){{ if(cb) _GEM_PENDING[key].push(cb); return; }}
+  _GEM_PENDING[key] = cb ? [cb] : [];
+  function done(ok){{
+    var cbs = _GEM_PENDING[key] || [];
+    delete _GEM_PENDING[key];
+    cbs.forEach(function(f){{ f(ok); }});
+  }}
+  fetch("gem_frames/" + key + ".json?v=" + _GEM_BUILD)
+    .then(function(r){{ if(!r.ok) throw new Error("HTTP " + r.status); return r.json(); }})
+    .then(function(fd){{ _GEM_FRAMES[key] = fd; done(true); }})
+    .catch(function(e){{ console.error("Frame load failed:", key, e); done(false); }});
+}}
+
+function _gemPreloadRest(){{
+  var i = 0;
+  (function next(){{
+    while(i < _GEM_STEPS.length && _GEM_FRAMES[_GEM_STEPS[i].key]) i++;
+    if(i >= _GEM_STEPS.length) return;
+    var k = _GEM_STEPS[i++].key;
+    _gemLoadFrame(k, function(){{ setTimeout(next, 0); }});
+  }})();
+}}
+
+// start fetching the first step immediately, in parallel with map setup
+if(_GEM_STEPS.length) _gemLoadFrame(_GEM_STEPS[0].key);
 
 function _utcKeyToLocalStr(key) {{
   var yr  = parseInt(key.substring(0,4), 10);
@@ -8452,6 +8494,16 @@ function _gemEnsureNoQpf24hLabel(){{
 }}
 
 function gemRender(idx){{
+  var step=_GEM_STEPS[idx]; if(!step) return;
+  if(_GEM_FRAMES[step.key]){{ _gemRenderNow(idx); return; }}
+  var lbl=document.getElementById("gem-ts-label");
+  if(lbl) lbl.textContent=_utcKeyToLocalStr(step.key)+" (loading...)";
+  _gemLoadFrame(step.key, function(ok){{
+    if(ok && idx===_gemStepIdx) _gemRenderNow(idx);
+  }});
+}}
+
+function _gemRenderNow(idx){{
   var MAP=_getMap(); if(!MAP) return;
   var step=_GEM_STEPS[idx]; if(!step) return;
   var lbl=document.getElementById("gem-ts-label");
@@ -8749,6 +8801,7 @@ function _gemInit(){{
     MAP.on('zoomend', function(){{ gemRender(_gemStepIdx); }});
   }}
   gemRender(0);
+  _gemLoadFrame(_GEM_STEPS.length ? _GEM_STEPS[0].key : null, function(){{ _gemPreloadRest(); }});
 }}
 
 
@@ -8796,6 +8849,15 @@ function gemExportAll(){{
 }}
 
 function _gemRunExportQueue(done){{
+  if(_gemExportAllQueue.length===0){{ _gemRunExportQueueNow(done); return; }}
+  var _k=(_GEM_STEPS[_gemExportAllQueue[0]]||{{}}).key;
+  _gemLoadFrame(_k, function(ok){{
+    if(!ok){{ _gemExportAllQueue.shift(); _gemRunExportQueue(done); return; }}
+    _gemRunExportQueueNow(done);
+  }});
+}}
+
+function _gemRunExportQueueNow(done){{
   if(_gemExportAllQueue.length===0){{
     _gemExportAllRunning=false;
     var btn=document.getElementById("btn-export-all");
