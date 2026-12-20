@@ -1,6 +1,10 @@
 name: Generate GEM Surface Map - no downstream
 on:
   workflow_dispatch:
+concurrency:                 # (2026-12-20) one Pages deploy at a time (shared by both GEM map workflows)
+  group: briefingmaps-pages
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,9 +30,36 @@ jobs:
         env:
           PYTHONUNBUFFERED: "1"
         timeout-minutes: 35
-      - name: Deploy to GitHub Pages
-        uses: peaceiris/actions-gh-pages@v4
+      # (2026-12-20) Publish with a Pages artifact instead of pushing to the gh-pages branch.
+      # A git push refuses any file over 100 MB (synoptic_map.html / llj_prog.html are ~100 MB now),
+      # and every push also added ~300 MB of history to the repo. A Pages artifact has neither problem.
+      - name: Get the files already on the site (index page, 4-panel map, legend ...)
+        uses: actions/checkout@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: outputs
-          keep_files: true
+          ref: gh-pages
+          path: site
+          fetch-depth: 1
+      - name: Put this run's maps on top
+        run: |
+          rm -rf site/.git site/gem_frames          # old frame files are replaced, not kept
+          cp -r outputs/. site/
+          echo "Site size:"; du -sh site
+          echo "Biggest files:"; find site -type f -size +20M -exec ls -lh {} \; | awk '{print $5, $9}'
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
