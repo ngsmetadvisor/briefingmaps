@@ -563,6 +563,9 @@ PROBE_MODE        = 'representative'
 PROBE_RETRIES     = 2      # retries after first fail → 3 total attempts
 PROBE_RETRY_DELAY = 2.0    # seconds between retries
 PROBE_TIMEOUT     = 10     # seconds per HEAD request
+# (2026-12-22, CN) Environment Canada not reachable: stop early instead of waiting for the 37 min limit
+DD_DOWN_AFTER     = 6      # requests in a row without any answer, none answered before (~70 s)
+DD_LOST_AFTER     = 15     # requests in a row without any answer after it did answer earlier (~3 min)
 
 # ── Download settings ─────────────────────────────────────────────────────────
 MAX_CONCURRENT = 3     # simultaneous GRIB2 downloads
@@ -747,6 +750,22 @@ def _fxx(run_dt, valid_dt):
 #   6. Precip fxx_prior=0 → skip probe entirely (prior accumulation = 0 by definition).
 #      fxx_prior=6+ → probe required; failure is a real data gap.
 
+# (2026-12-22, CN) Any HTTP answer (200, 404, 503 ...) means the server is reachable; a timeout or a failed connection does not.
+_dd_net = {'answered': False, 'silent': 0}
+
+def _dd_note(answered, detail=''):
+    if answered:
+        _dd_net['answered'] = True
+        _dd_net['silent']   = 0
+        return
+    _dd_net['silent'] += 1
+    if _dd_net['silent'] >= (DD_LOST_AFTER if _dd_net['answered'] else DD_DOWN_AFTER):
+        msg = (f'Environment Canada not reachable: {_DD_BASE} did not answer {_dd_net["silent"]} requests in a row '
+               f'({detail}). No new maps - the last good maps stay on the site. Run it again later.')
+        print(f'\n✗ {msg}')
+        print(f'::error title=Environment Canada not reachable::{msg}', flush=True)
+        raise SystemExit(1)
+
 async def _probe_run(session, run_dt, is_rdps, target_vts, sfc_target_vts):
     """
     Probe all needed files for run_dt.
@@ -824,6 +843,7 @@ async def _probe_run(session, run_dt, is_rdps, target_vts, sfc_target_vts):
             try:
                 async with session.head(
                         url, timeout=aiohttp.ClientTimeout(total=PROBE_TIMEOUT)) as r:
+                    _dd_note(True)
                     if r.status == 200:
                         results[label] = ('ok', '')
                         succeeded = True
@@ -840,9 +860,12 @@ async def _probe_run(session, run_dt, is_rdps, target_vts, sfc_target_vts):
             except asyncio.TimeoutError:
                 last_status = 'error'
                 last_detail = 'timeout'
+                _dd_note(False, last_detail)
             except Exception as e:
                 last_status = 'error'
                 last_detail = str(e)
+                if isinstance(e, aiohttp.ClientConnectionError):
+                    _dd_note(False, last_detail or type(e).__name__)
 
             if not succeeded and attempt < PROBE_RETRIES:
                 await asyncio.sleep(PROBE_RETRY_DELAY)
